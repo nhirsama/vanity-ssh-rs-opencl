@@ -1,21 +1,25 @@
-use clap::Parser;
+use crate::core::pattern::DEFAULT_TARGET_SUFFIX;
+use clap::{Parser, ValueEnum};
+
+#[derive(Clone, Debug, ValueEnum)]
+pub enum Backend {
+    Cpu,
+    Opencl,
+}
 
 #[derive(Parser)]
 #[command(author, version, about, long_about = None)]
 pub struct Args {
-    /// The patterns to match in the public key. Use /regex/ for regex patterns, otherwise matches suffix.
-    /// Multiple patterns can be specified, any match will be accepted.
-    pub patterns: Vec<String>,
-
-    /// Number of threads to use (defaults to number of CPU cores)
+    /// Number of threads to use (defaults to number of physical CPU cores)
     #[arg(short, long)]
     pub threads: Option<usize>,
 
-    /// ntfy.sh topic to notify when key is found
-    #[arg(long)]
-    pub ntfy: Option<String>,
+    /// Base64 suffix to match in the SSH public key payload (1..=6 chars).
+    /// Example smoke test: "nhir" (4 chars). Full target: "/+nhir" (6 chars).
+    #[arg(long, default_value = DEFAULT_TARGET_SUFFIX)]
+    pub suffix: String,
 
-    #[arg(long, short, default_value = "false")]
-    /// Stop after first match
-    pub stop_after_match: bool,
+    /// Compute backend. Use "opencl" to probe and run on GPU when available.
+    #[arg(long, value_enum, default_value_t = Backend::Cpu)]
+    pub backend: Backend,
 }

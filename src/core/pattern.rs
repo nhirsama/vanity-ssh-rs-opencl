@@ -1,119 +1,106 @@
 use crate::core::keypair::KeyPair;
-use regex::Regex;
-use ssh_key::public::Ed25519PublicKey;
-use std::fmt::Display;
-use std::hash::{Hash, Hasher};
-use std::time::Duration;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-#[derive(Debug, Clone)]
-pub enum Pattern {
-    Suffix(String),
-    Regex(Regex),
+pub const DEFAULT_TARGET_SUFFIX: &str = "/+nhir";
+const BASE64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+#[derive(Clone, Debug)]
+pub struct SuffixMatcher {
+    suffix: Vec<u8>,
 }
 
-impl Hash for Pattern {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        match self {
-            Pattern::Suffix(suffix) => suffix.hash(state),
-            Pattern::Regex(regex) => regex.as_str().hash(state),
+impl SuffixMatcher {
+    pub fn new(suffix: &str) -> Result<Self, String> {
+        if suffix.is_empty() || suffix.len() > 6 {
+            return Err("suffix length must be between 1 and 6".to_string());
         }
-    }
-}
-
-impl PartialEq for Pattern {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Pattern::Suffix(s1), Pattern::Suffix(s2)) => s1 == s2,
-            (Pattern::Regex(r1), Pattern::Regex(r2)) => r1.as_str() == r2.as_str(),
-            _ => false,
+        if !suffix.bytes().all(is_base64_char) {
+            return Err("suffix contains non-base64 characters".to_string());
         }
-    }
-}
-
-impl Eq for Pattern {}
-
-impl Display for Pattern {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Pattern::Suffix(suffix) => write!(f, "Suffix: {}", suffix),
-            Pattern::Regex(regex) => write!(f, "Regex: {}", regex.as_str()),
-        }
-    }
-}
-
-impl Pattern {
-    pub fn new(pattern: String) -> Result<Self, regex::Error> {
-        if pattern.starts_with('/') && pattern.ends_with('/') {
-            let pattern = pattern[1..pattern.len() - 1].to_string();
-            Ok(Pattern::Regex(Regex::new(&pattern)?))
-        } else {
-            Ok(Pattern::Suffix(pattern))
-        }
-    }
-
-    pub fn to_filename(&self) -> String {
-        let timestamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        match self {
-            Pattern::Suffix(suffix) => format!("{}_{}", suffix, timestamp),
-            Pattern::Regex(regex) => {
-                let pattern = regex.as_str();
-                // Remove special characters and limit length
-                let clean = pattern
-                    .chars()
-                    .take(20)
-                    .map(|c| if c.is_alphanumeric() { c } else { '_' })
-                    .collect::<String>();
-                format!("regex_{}_{}", clean, timestamp)
-            }
-        }
-    }
-
-    pub fn probability(&self) -> Option<f64> {
-        match self {
-            Pattern::Suffix(suffix) => {
-                // Base64 has 64 possible characters
-                let base: f64 = 64.0;
-                // Probability is (1/64)^n where n is the length of the suffix
-                Some(1.0 / base.powi(suffix.len() as i32))
-            }
-            Pattern::Regex(_) => None, // Regex patterns are too complex to calculate probability
-        }
-    }
-
-    pub fn estimate_time(&self, keys_per_second: f64) -> Option<String> {
-        self.probability().map(|prob| {
-            let expected_attempts = 1.0 / prob;
-            let seconds = expected_attempts / keys_per_second;
-            if seconds > u64::MAX as f64 {
-                return "∞".to_string();
-            }
-            let duration = Duration::from_secs_f64(seconds);
-            humantime::format_duration(duration).to_string()
+        Ok(Self {
+            suffix: suffix.as_bytes().to_vec(),
         })
     }
-}
 
-pub fn public_key_matches_pattern(keypair: &KeyPair, pattern: &Pattern) -> bool {
-    let openssh_pubkey = create_openssh_public_key_from_keypair(keypair);
-    let openssh_pubkey_str = openssh_pubkey.to_string();
-    let base64_part = extract_base64_from_openssh_string(&openssh_pubkey_str);
+    #[allow(dead_code)]
+    pub fn is_match_keypair(&self, keypair: &KeyPair) -> bool {
+        self.is_match_public_key_bytes(&keypair.public_key.to_bytes())
+    }
 
-    match pattern {
-        Pattern::Suffix(suffix) => base64_part.ends_with(suffix),
-        Pattern::Regex(regex) => regex.is_match(base64_part),
+    pub fn is_match_public_key_bytes(&self, public_key_bytes: &[u8; 32]) -> bool {
+        let tail = target_suffix_chars(public_key_bytes);
+        let offset = tail.len() - self.suffix.len();
+        tail[offset..] == self.suffix[..]
     }
 }
 
-fn create_openssh_public_key_from_keypair(keypair: &KeyPair) -> ssh_key::public::PublicKey {
-    let public_bytes = keypair.public_key.to_bytes();
-    let ed25519_public = Ed25519PublicKey::try_from(&public_bytes[..]).unwrap();
-    ssh_key::public::PublicKey::from(ed25519_public)
+fn is_base64_char(ch: u8) -> bool {
+    ch.is_ascii_alphanumeric() || ch == b'+' || ch == b'/'
 }
 
-fn extract_base64_from_openssh_string(openssh_string: &str) -> &str {
-    openssh_string.split_whitespace().nth(1).unwrap_or("")
+fn target_suffix_chars(public_key_bytes: &[u8; 32]) -> [u8; 6] {
+    let c63 =
+        BASE64_TABLE[(((public_key_bytes[27] & 0x0f) << 2) | (public_key_bytes[28] >> 6)) as usize];
+    let c64 = BASE64_TABLE[(public_key_bytes[28] & 0x3f) as usize];
+    let c65 = BASE64_TABLE[(public_key_bytes[29] >> 2) as usize];
+    let c66 =
+        BASE64_TABLE[(((public_key_bytes[29] & 0x03) << 4) | (public_key_bytes[30] >> 4)) as usize];
+    let c67 =
+        BASE64_TABLE[(((public_key_bytes[30] & 0x0f) << 2) | (public_key_bytes[31] >> 6)) as usize];
+    let c68 = BASE64_TABLE[(public_key_bytes[31] & 0x3f) as usize];
+    [c63, c64, c65, c66, c67, c68]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SuffixMatcher, target_suffix_chars};
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    fn encode_openssh_public_key_blob(public_key: &[u8; 32]) -> String {
+        let mut blob = Vec::with_capacity(4 + 11 + 4 + 32);
+        blob.extend_from_slice(&11u32.to_be_bytes());
+        blob.extend_from_slice(b"ssh-ed25519");
+        blob.extend_from_slice(&32u32.to_be_bytes());
+        blob.extend_from_slice(public_key);
+        STANDARD.encode(blob)
+    }
+
+    #[test]
+    fn fast_path_suffix_matches_full_base64_encoding() {
+        for x in 0u8..=255 {
+            let mut public_key = [0u8; 32];
+            public_key[27] = x ^ 0x1f;
+            public_key[28] = x.wrapping_mul(3);
+            public_key[29] = x.wrapping_mul(5);
+            public_key[30] = x.wrapping_mul(7);
+            public_key[31] = x.wrapping_mul(11);
+
+            let full = encode_openssh_public_key_blob(&public_key);
+            let expected = &full.as_bytes()[full.len() - 6..];
+            assert_eq!(target_suffix_chars(&public_key), expected);
+        }
+    }
+
+    #[test]
+    fn matcher_supports_suffix_length_1_to_6() {
+        let mut public_key = [0u8; 32];
+        public_key[27] = 0x1a;
+        public_key[28] = 0x2b;
+        public_key[29] = 0x3c;
+        public_key[30] = 0x4d;
+        public_key[31] = 0x5e;
+
+        let full = encode_openssh_public_key_blob(&public_key);
+        for n in 1..=6 {
+            let suffix = &full[full.len() - n..];
+            let matcher = SuffixMatcher::new(suffix).unwrap();
+            assert!(matcher.is_match_public_key_bytes(&public_key));
+        }
+    }
+
+    #[test]
+    fn matcher_rejects_invalid_suffix() {
+        assert!(SuffixMatcher::new("").is_err());
+        assert!(SuffixMatcher::new("toolong").is_err());
+        assert!(SuffixMatcher::new("abc=").is_err());
+    }
 }

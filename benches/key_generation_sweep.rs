@@ -1,7 +1,7 @@
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use std::{hint::black_box, time::Duration};
 use vanity_ssh_rs::core::keypair::generate_keypair_batch;
-use vanity_ssh_rs::core::pattern::{Pattern, public_key_matches_pattern};
+use vanity_ssh_rs::core::pattern::{DEFAULT_TARGET_SUFFIX, SuffixMatcher};
 
 const SWEEP_SIZES: &[usize] = &[25, 50, 100, 250, 500];
 const MEASUREMENT_SECS: u64 = 10;
@@ -31,12 +31,12 @@ fn bench_check_suffix_batch_sweep(c: &mut Criterion) {
     for &size in SWEEP_SIZES {
         group.throughput(Throughput::Elements(size as u64));
         group.bench_with_input(BenchmarkId::from_parameter(size), &size, |b, &size| {
-            let pattern = Pattern::Suffix("yee".to_string());
+            let matcher = SuffixMatcher::new(DEFAULT_TARGET_SUFFIX).unwrap();
             b.iter(|| {
                 let key_pairs = generate_keypair_batch(size);
                 let hits = key_pairs
                     .iter()
-                    .filter(|kp| public_key_matches_pattern(kp, &pattern))
+                    .filter(|kp| matcher.is_match_keypair(kp))
                     .count();
                 black_box(hits)
             })
