@@ -4,7 +4,7 @@ use opencl3::device::{CL_DEVICE_TYPE_GPU, Device, get_all_devices};
 use opencl3::kernel::{ExecuteKernel, Kernel};
 use opencl3::memory::{Buffer, CL_MEM_READ_ONLY, CL_MEM_WRITE_ONLY};
 use opencl3::program::Program;
-use opencl3::types::{CL_BLOCKING, cl_uchar};
+use opencl3::types::{CL_BLOCKING, cl_uchar, cl_uint};
 use rand::RngCore;
 use rand::rngs::OsRng;
 use std::ptr;
@@ -56,14 +56,17 @@ pub fn list_gpu_devices() -> Result<Vec<OpenClDeviceInfo>, String> {
 pub struct OpenClEd25519Generator {
     queue: CommandQueue,
     kernel: Kernel,
-    private_keys: Buffer<cl_uchar>,
-    public_keys: Buffer<cl_uchar>,
+    match_private_key: Buffer<cl_uchar>,
+    match_public_key: Buffer<cl_uchar>,
+    hit_index: Buffer<cl_uint>,
     key_root: Buffer<cl_uchar>,
+    suffix: Buffer<cl_uchar>,
+    suffix_len: cl_uint,
     batch_size: usize,
 }
 
 impl OpenClEd25519Generator {
-    pub fn new(batch_size: usize) -> Result<Self, String> {
+    pub fn new(batch_size: usize, suffix_bytes: &[u8]) -> Result<Self, String> {
         let device_id = *get_all_devices(CL_DEVICE_TYPE_GPU)
             .map_err(|e| format!("failed to query OpenCL GPU devices: {e}"))?
             .first()
@@ -79,65 +82,78 @@ impl OpenClEd25519Generator {
         let kernel = Kernel::create(&program, KERNEL_NAME)
             .map_err(|e| format!("failed to create kernel: {e}"))?;
 
-        let private_keys = unsafe {
-            Buffer::<cl_uchar>::create(
-                &context,
-                CL_MEM_WRITE_ONLY,
-                batch_size * 32,
-                ptr::null_mut(),
-            )
-            .map_err(|e| format!("failed to create private key buffer: {e}"))?
+        let match_private_key = unsafe {
+            Buffer::<cl_uchar>::create(&context, CL_MEM_WRITE_ONLY, 32, ptr::null_mut())
+                .map_err(|e| format!("failed to create private key buffer: {e}"))?
         };
-        let public_keys = unsafe {
-            Buffer::<cl_uchar>::create(
-                &context,
-                CL_MEM_WRITE_ONLY,
-                batch_size * 32,
-                ptr::null_mut(),
-            )
-            .map_err(|e| format!("failed to create public key buffer: {e}"))?
+        let match_public_key = unsafe {
+            Buffer::<cl_uchar>::create(&context, CL_MEM_WRITE_ONLY, 32, ptr::null_mut())
+                .map_err(|e| format!("failed to create public key buffer: {e}"))?
+        };
+        let mut hit_index = unsafe {
+            Buffer::<cl_uint>::create(&context, CL_MEM_WRITE_ONLY, 1, ptr::null_mut())
+                .map_err(|e| format!("failed to create hit index buffer: {e}"))?
         };
         let key_root = unsafe {
             Buffer::<cl_uchar>::create(&context, CL_MEM_READ_ONLY, 32, ptr::null_mut())
                 .map_err(|e| format!("failed to create key root buffer: {e}"))?
         };
+        let mut suffix_buf = vec![0u8; 6];
+        suffix_buf[..suffix_bytes.len()].copy_from_slice(suffix_bytes);
+        let mut suffix = unsafe {
+            Buffer::<cl_uchar>::create(&context, CL_MEM_READ_ONLY, 6, ptr::null_mut())
+                .map_err(|e| format!("failed to create suffix buffer: {e}"))?
+        };
+
+        let initial_hit = [u32::MAX];
+        unsafe {
+            queue
+                .enqueue_write_buffer(&mut hit_index, CL_BLOCKING, 0, &initial_hit, &[])
+                .map_err(|e| format!("failed to initialize hit index: {e}"))?;
+            queue
+                .enqueue_write_buffer(&mut suffix, CL_BLOCKING, 0, &suffix_buf, &[])
+                .map_err(|e| format!("failed to upload suffix bytes: {e}"))?;
+        }
 
         Ok(Self {
             queue,
             kernel,
-            private_keys,
-            public_keys,
+            match_private_key,
+            match_public_key,
+            hit_index,
             key_root,
+            suffix,
+            suffix_len: suffix_bytes.len() as cl_uint,
             batch_size,
         })
     }
 
-    pub fn generate_batch(
-        &mut self,
-        private_out: &mut [u8],
-        public_out: &mut [u8],
-    ) -> Result<(), String> {
-        if private_out.len() != self.batch_size * 32 || public_out.len() != self.batch_size * 32 {
-            return Err(format!(
-                "invalid output length, expected {} bytes per output",
-                self.batch_size * 32
-            ));
-        }
+    pub fn find_match_in_next_batch(&mut self) -> Result<Option<([u8; 32], [u8; 32])>, String> {
+        let mut private_out = [0u8; 32];
+        let mut public_out = [0u8; 32];
+        let mut hit_out = [u32::MAX];
 
         let mut key_root = [0u8; 32];
         OsRng.fill_bytes(&mut key_root);
+        let reset_hit = [u32::MAX];
 
         unsafe {
             self.queue
                 .enqueue_write_buffer(&mut self.key_root, CL_BLOCKING, 0, &key_root, &[])
                 .map_err(|e| format!("failed to upload key root: {e}"))?;
+            self.queue
+                .enqueue_write_buffer(&mut self.hit_index, CL_BLOCKING, 0, &reset_hit, &[])
+                .map_err(|e| format!("failed to reset hit index: {e}"))?;
         }
 
         let kernel_event = unsafe {
             ExecuteKernel::new(&self.kernel)
-                .set_arg(&self.private_keys)
-                .set_arg(&self.public_keys)
+                .set_arg(&self.match_private_key)
+                .set_arg(&self.match_public_key)
+                .set_arg(&self.hit_index)
                 .set_arg(&self.key_root)
+                .set_arg(&self.suffix)
+                .set_arg(&self.suffix_len)
                 .set_global_work_size(self.batch_size)
                 .enqueue_nd_range(&self.queue)
                 .map_err(|e| format!("failed to enqueue kernel: {e}"))?
@@ -146,19 +162,35 @@ impl OpenClEd25519Generator {
         let wait_events = [kernel_event.get()];
         unsafe {
             self.queue
-                .enqueue_read_buffer(
-                    &self.private_keys,
-                    CL_BLOCKING,
-                    0,
-                    private_out,
-                    &wait_events,
-                )
-                .map_err(|e| format!("failed to read private keys: {e}"))?;
-            self.queue
-                .enqueue_read_buffer(&self.public_keys, CL_BLOCKING, 0, public_out, &wait_events)
-                .map_err(|e| format!("failed to read public keys: {e}"))?;
+                .enqueue_read_buffer(&self.hit_index, CL_BLOCKING, 0, &mut hit_out, &wait_events)
+                .map_err(|e| format!("failed to read hit index: {e}"))?;
         }
 
-        Ok(())
+        if hit_out[0] == u32::MAX {
+            return Ok(None);
+        }
+
+        unsafe {
+            self.queue
+                .enqueue_read_buffer(
+                    &self.match_private_key,
+                    CL_BLOCKING,
+                    0,
+                    &mut private_out,
+                    &wait_events,
+                )
+                .map_err(|e| format!("failed to read matched private key: {e}"))?;
+            self.queue
+                .enqueue_read_buffer(
+                    &self.match_public_key,
+                    CL_BLOCKING,
+                    0,
+                    &mut public_out,
+                    &wait_events,
+                )
+                .map_err(|e| format!("failed to read matched public key: {e}"))?;
+        }
+
+        Ok(Some((private_out, public_out)))
     }
 }

@@ -31,6 +31,10 @@ impl SuffixMatcher {
         let offset = tail.len() - self.suffix.len();
         tail[offset..] == self.suffix[..]
     }
+
+    pub fn suffix_bytes(&self) -> &[u8] {
+        &self.suffix
+    }
 }
 
 fn is_base64_char(ch: u8) -> bool {

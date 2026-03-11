@@ -1,6 +1,5 @@
 use clap::Parser;
 use num_cpus;
-use rayon::prelude::*;
 use std::io::{self, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -146,10 +145,8 @@ fn find_matching_key_opencl(
         );
     }
 
-    const OPENCL_BATCH_SIZE: usize = 65536;
-    let mut generator = OpenClEd25519Generator::new(OPENCL_BATCH_SIZE)?;
-    let mut private_batch = vec![0u8; OPENCL_BATCH_SIZE * 32];
-    let mut public_batch = vec![0u8; OPENCL_BATCH_SIZE * 32];
+    const OPENCL_BATCH_SIZE: usize = 262144;
+    let mut generator = OpenClEd25519Generator::new(OPENCL_BATCH_SIZE, matcher.suffix_bytes())?;
     let mut attempts = 0u64;
     let start = Instant::now();
     let mut last_progress = start;
@@ -160,22 +157,12 @@ fn find_matching_key_opencl(
     );
 
     loop {
-        generator.generate_batch(&mut private_batch, &mut public_batch)?;
+        let hit = generator.find_match_in_next_batch()?;
         attempts += OPENCL_BATCH_SIZE as u64;
-        let hit_index = public_batch
-            .par_chunks_exact(32)
-            .position_any(|pk| matcher.is_match_public_key_bytes(pk.try_into().unwrap()));
 
-        if let Some(idx) = hit_index {
-            let sk_begin = idx * 32;
-            let sk_end = sk_begin + 32;
-            let pk_begin = idx * 32;
-            let pk_end = pk_begin + 32;
+        if let Some((private_bytes, public_bytes)) = hit {
             let mut secret_key = ed25519_dalek::SecretKey::default();
-            secret_key.copy_from_slice(&private_batch[sk_begin..sk_end]);
-            let public_bytes: [u8; 32] = public_batch[pk_begin..pk_end]
-                .try_into()
-                .map_err(|_| "invalid public key bytes".to_string())?;
+            secret_key.copy_from_slice(&private_bytes);
             let key_pair = KeyPair {
                 secret_key,
                 public_key: CompressedEdwardsY(public_bytes),
