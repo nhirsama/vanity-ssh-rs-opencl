@@ -1,6 +1,6 @@
 use clap::Parser;
 use num_cpus;
-use rayon::ThreadPoolBuilder;
+use rayon::prelude::*;
 use std::io::{self, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -14,9 +14,10 @@ mod worker;
 
 use cli::{Args, args::Backend};
 use core::file_io::save_keypair_to_files;
-use core::keypair::find_keypair_from_secret_bytes_batch_parallel;
+use core::keypair::KeyPair;
 use core::pattern::SuffixMatcher;
-use gpu::opencl::{OpenClSeedGenerator, list_gpu_devices};
+use curve25519_dalek::edwards::CompressedEdwardsY;
+use gpu::opencl::{OpenClEd25519Generator, list_gpu_devices};
 use worker::spawn_worker_threads;
 
 fn main() {
@@ -128,7 +129,7 @@ fn output_filename(suffix: &str) -> String {
 }
 
 fn find_matching_key_opencl(
-    n_threads: usize,
+    _n_threads: usize,
     suffix: String,
     matcher: Arc<SuffixMatcher>,
 ) -> Result<(), String> {
@@ -145,16 +146,10 @@ fn find_matching_key_opencl(
         );
     }
 
-    const OPENCL_BATCH_SIZE: usize = 32768;
-    let mut seed_generator = OpenClSeedGenerator::new(OPENCL_BATCH_SIZE)?;
-    let mut batch_a = vec![0u8; OPENCL_BATCH_SIZE * 32];
-    let mut batch_b = vec![0u8; OPENCL_BATCH_SIZE * 32];
-    let pool = ThreadPoolBuilder::new()
-        .num_threads(n_threads)
-        .build()
-        .map_err(|e| format!("failed to build worker pool: {e}"))?;
-    let splits = n_threads.max(1);
-    let mut counter_base = 0u64;
+    const OPENCL_BATCH_SIZE: usize = 65536;
+    let mut generator = OpenClEd25519Generator::new(OPENCL_BATCH_SIZE)?;
+    let mut private_batch = vec![0u8; OPENCL_BATCH_SIZE * 32];
+    let mut public_batch = vec![0u8; OPENCL_BATCH_SIZE * 32];
     let mut attempts = 0u64;
     let start = Instant::now();
     let mut last_progress = start;
@@ -164,37 +159,27 @@ fn find_matching_key_opencl(
         suffix
     );
 
-    let first_read = seed_generator.enqueue_seed_batch_read(0, counter_base, &mut batch_a, &[])?;
-    first_read
-        .wait()
-        .map_err(|e| format!("failed waiting for OpenCL read: {e}"))?;
-    counter_base = counter_base.wrapping_add(OPENCL_BATCH_SIZE as u64);
-    let mut current_buffer_index = 0usize;
-
     loop {
-        let (current_batch, next_batch) = if current_buffer_index == 0 {
-            (&batch_a, &mut batch_b)
-        } else {
-            (&batch_b, &mut batch_a)
-        };
-
-        let next_buffer_index = 1usize - current_buffer_index;
-        let next_read = seed_generator.enqueue_seed_batch_read(
-            next_buffer_index,
-            counter_base,
-            next_batch,
-            &[],
-        )?;
-        counter_base = counter_base.wrapping_add(OPENCL_BATCH_SIZE as u64);
-
-        let hit = pool.install(|| {
-            find_keypair_from_secret_bytes_batch_parallel(current_batch, splits, &|bytes| {
-                matcher.is_match_public_key_bytes(bytes)
-            })
-        });
+        generator.generate_batch(&mut private_batch, &mut public_batch)?;
         attempts += OPENCL_BATCH_SIZE as u64;
+        let hit_index = public_batch
+            .par_chunks_exact(32)
+            .position_any(|pk| matcher.is_match_public_key_bytes(pk.try_into().unwrap()));
 
-        if let Some(key_pair) = hit {
+        if let Some(idx) = hit_index {
+            let sk_begin = idx * 32;
+            let sk_end = sk_begin + 32;
+            let pk_begin = idx * 32;
+            let pk_end = pk_begin + 32;
+            let mut secret_key = ed25519_dalek::SecretKey::default();
+            secret_key.copy_from_slice(&private_batch[sk_begin..sk_end]);
+            let public_bytes: [u8; 32] = public_batch[pk_begin..pk_end]
+                .try_into()
+                .map_err(|_| "invalid public key bytes".to_string())?;
+            let key_pair = KeyPair {
+                secret_key,
+                public_key: CompressedEdwardsY(public_bytes),
+            };
             let elapsed = start.elapsed();
             let secs = elapsed.as_secs_f64();
             let rate = if secs > 0.0 {
@@ -210,11 +195,6 @@ fn find_matching_key_opencl(
             println!("Saved to out/{} and out/{}.pub", filename, filename);
             break;
         }
-
-        next_read
-            .wait()
-            .map_err(|e| format!("failed waiting for OpenCL read: {e}"))?;
-        current_buffer_index = next_buffer_index;
 
         let now = Instant::now();
         if now.duration_since(last_progress).as_secs() >= 1 {

@@ -100,6 +100,7 @@ where
     searcher.find_keypair_in_next_batch(predicate)
 }
 
+#[allow(dead_code)]
 pub fn find_keypair_from_secret_bytes_batch<P>(secret_bytes: &[u8], predicate: P) -> Option<KeyPair>
 where
     P: Fn(&[u8; 32]) -> bool,
@@ -139,6 +140,7 @@ where
     None
 }
 
+#[allow(dead_code)]
 pub fn find_keypair_from_secret_bytes_batch_parallel<P>(
     secret_bytes: &[u8],
     splits: usize,
