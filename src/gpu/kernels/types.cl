@@ -1,5 +1,5 @@
 // used in sha512
-#define DECLSPEC inline
+#define DECLSPEC static inline
 #define MAYBE_VOLATILE
 #define IS_GENERIC 1
 
