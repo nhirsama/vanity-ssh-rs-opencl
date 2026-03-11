@@ -147,7 +147,8 @@ fn find_matching_key_opencl(
 
     const OPENCL_BATCH_SIZE: usize = 32768;
     let mut seed_generator = OpenClSeedGenerator::new(OPENCL_BATCH_SIZE)?;
-    let mut seed_batch = vec![0u8; OPENCL_BATCH_SIZE * 32];
+    let mut batch_a = vec![0u8; OPENCL_BATCH_SIZE * 32];
+    let mut batch_b = vec![0u8; OPENCL_BATCH_SIZE * 32];
     let pool = ThreadPoolBuilder::new()
         .num_threads(n_threads)
         .build()
@@ -163,16 +164,35 @@ fn find_matching_key_opencl(
         suffix
     );
 
+    let first_read = seed_generator.enqueue_seed_batch_read(0, counter_base, &mut batch_a, &[])?;
+    first_read
+        .wait()
+        .map_err(|e| format!("failed waiting for OpenCL read: {e}"))?;
+    counter_base = counter_base.wrapping_add(OPENCL_BATCH_SIZE as u64);
+    let mut current_buffer_index = 0usize;
+
     loop {
-        seed_generator.generate_seed_batch(counter_base, &mut seed_batch)?;
+        let (current_batch, next_batch) = if current_buffer_index == 0 {
+            (&batch_a, &mut batch_b)
+        } else {
+            (&batch_b, &mut batch_a)
+        };
+
+        let next_buffer_index = 1usize - current_buffer_index;
+        let next_read = seed_generator.enqueue_seed_batch_read(
+            next_buffer_index,
+            counter_base,
+            next_batch,
+            &[],
+        )?;
         counter_base = counter_base.wrapping_add(OPENCL_BATCH_SIZE as u64);
-        attempts += OPENCL_BATCH_SIZE as u64;
 
         let hit = pool.install(|| {
-            find_keypair_from_secret_bytes_batch_parallel(&seed_batch, splits, &|bytes| {
+            find_keypair_from_secret_bytes_batch_parallel(current_batch, splits, &|bytes| {
                 matcher.is_match_public_key_bytes(bytes)
             })
         });
+        attempts += OPENCL_BATCH_SIZE as u64;
 
         if let Some(key_pair) = hit {
             let elapsed = start.elapsed();
@@ -190,6 +210,11 @@ fn find_matching_key_opencl(
             println!("Saved to out/{} and out/{}.pub", filename, filename);
             break;
         }
+
+        next_read
+            .wait()
+            .map_err(|e| format!("failed waiting for OpenCL read: {e}"))?;
+        current_buffer_index = next_buffer_index;
 
         let now = Instant::now();
         if now.duration_since(last_progress).as_secs() >= 1 {

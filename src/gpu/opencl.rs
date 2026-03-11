@@ -1,10 +1,11 @@
 use opencl3::command_queue::CommandQueue;
 use opencl3::context::Context;
 use opencl3::device::{CL_DEVICE_TYPE_GPU, Device, get_all_devices};
+use opencl3::event::Event;
 use opencl3::kernel::{ExecuteKernel, Kernel};
 use opencl3::memory::{Buffer, CL_MEM_READ_ONLY, CL_MEM_WRITE_ONLY};
 use opencl3::program::Program;
-use opencl3::types::{CL_BLOCKING, cl_event, cl_uchar, cl_uint, cl_ulong};
+use opencl3::types::{CL_BLOCKING, CL_NON_BLOCKING, cl_event, cl_uchar, cl_uint, cl_ulong};
 use rand::RngCore;
 use rand::rngs::OsRng;
 use std::ptr;
@@ -164,7 +165,7 @@ pub fn list_gpu_devices() -> Result<Vec<OpenClDeviceInfo>, String> {
 pub struct OpenClSeedGenerator {
     queue: CommandQueue,
     kernel: Kernel,
-    seed_buffer: Buffer<cl_uchar>,
+    seed_buffers: [Buffer<cl_uchar>; 2],
     key_buffer: Buffer<cl_uint>,
     nonce_buffer: Buffer<cl_uint>,
     batch_size: usize,
@@ -187,14 +188,23 @@ impl OpenClSeedGenerator {
         let kernel = Kernel::create(&program, "chacha20_seed_batch")
             .map_err(|e| format!("failed to create kernel: {e}"))?;
 
-        let seed_buffer = unsafe {
+        let seed_buffer_a = unsafe {
             Buffer::<cl_uchar>::create(
                 &context,
                 CL_MEM_WRITE_ONLY,
                 batch_size * 32,
                 ptr::null_mut(),
             )
-            .map_err(|e| format!("failed to create seed buffer: {e}"))?
+            .map_err(|e| format!("failed to create seed buffer A: {e}"))?
+        };
+        let seed_buffer_b = unsafe {
+            Buffer::<cl_uchar>::create(
+                &context,
+                CL_MEM_WRITE_ONLY,
+                batch_size * 32,
+                ptr::null_mut(),
+            )
+            .map_err(|e| format!("failed to create seed buffer B: {e}"))?
         };
         let mut key_buffer = unsafe {
             Buffer::<cl_uint>::create(&context, CL_MEM_READ_ONLY, 8, ptr::null_mut())
@@ -223,18 +233,25 @@ impl OpenClSeedGenerator {
         Ok(Self {
             queue,
             kernel,
-            seed_buffer,
+            seed_buffers: [seed_buffer_a, seed_buffer_b],
             key_buffer,
             nonce_buffer,
             batch_size,
         })
     }
 
-    pub fn generate_seed_batch(
+    pub fn enqueue_seed_batch_read(
         &mut self,
+        buffer_index: usize,
         counter_base: u64,
         output: &mut [u8],
-    ) -> Result<(), String> {
+        wait_events: &[cl_event],
+    ) -> Result<Event, String> {
+        if buffer_index > 1 {
+            return Err(format!(
+                "invalid buffer index {buffer_index}, expected 0 or 1"
+            ));
+        }
         if output.len() != self.batch_size * 32 {
             return Err(format!(
                 "invalid output length {}, expected {}",
@@ -244,9 +261,10 @@ impl OpenClSeedGenerator {
         }
 
         let counter: cl_ulong = counter_base;
+        let seed_buffer = &self.seed_buffers[buffer_index];
         let kernel_event = unsafe {
             ExecuteKernel::new(&self.kernel)
-                .set_arg(&self.seed_buffer)
+                .set_arg(seed_buffer)
                 .set_arg(&self.key_buffer)
                 .set_arg(&self.nonce_buffer)
                 .set_arg(&counter)
@@ -254,22 +272,26 @@ impl OpenClSeedGenerator {
                 .enqueue_nd_range(&self.queue)
                 .map_err(|e| format!("failed to enqueue kernel: {e}"))?
         };
-
-        let mut wait_events: Vec<cl_event> = Vec::with_capacity(1);
-        wait_events.push(kernel_event.get());
-
+        let mut read_wait_events: Vec<cl_event> = Vec::with_capacity(wait_events.len() + 1);
+        read_wait_events.extend_from_slice(wait_events);
+        read_wait_events.push(kernel_event.get());
         unsafe {
             self.queue
-                .enqueue_read_buffer(
-                    &self.seed_buffer,
-                    CL_BLOCKING,
-                    0,
-                    output,
-                    wait_events.as_slice(),
-                )
-                .map_err(|e| format!("failed to read seed buffer: {e}"))?;
+                .enqueue_read_buffer(seed_buffer, CL_NON_BLOCKING, 0, output, &read_wait_events)
+                .map_err(|e| format!("failed to read seed buffer: {e}"))
         }
+    }
 
+    #[allow(dead_code)]
+    pub fn generate_seed_batch(
+        &mut self,
+        counter_base: u64,
+        output: &mut [u8],
+    ) -> Result<(), String> {
+        let event = self.enqueue_seed_batch_read(0, counter_base, output, &[])?;
+        event
+            .wait()
+            .map_err(|e| format!("failed waiting for seed batch: {e}"))?;
         Ok(())
     }
 }
