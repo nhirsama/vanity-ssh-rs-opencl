@@ -25,47 +25,58 @@ __kernel void generate_ed25519_key(
     __global uint *hit_index,
     __global const uchar *key_root,
     __global const uchar *suffix,
-    const uint suffix_len
+    const uint suffix_len,
+    const ulong counter_base,
+    const uint keys_per_thread
 ) {
     const size_t thread = get_global_id(0);
-    uchar key[32];
+    const ulong global_size = (ulong)get_global_size(0);
 
-    for (size_t i = 0; i < 32; i++) {
-        key[i] = key_root[i];
-    }
-    *((size_t *)key) += thread;
+    for (uint iter = 0; iter < keys_per_thread; iter++) {
+        if (*hit_index != 0xffffffffu) {
+            return;
+        }
 
-    u32 in[32] = { 0 };
-    uchar hash[64];
+        const ulong counter = counter_base + (ulong)thread + ((ulong)iter * global_size);
+        uchar key[32];
+        for (size_t i = 0; i < 32; i++) {
+            key[i] = key_root[i];
+        }
+        *((ulong *)key) += counter;
 
-    sha512_ctx_t keystate;
-    sha512_init(&keystate);
-    to_32bytes_sha2_input(in, key);
-    sha512_update(&keystate, in, 32);
-    sha512_final(&keystate);
-    from_sha512_result(hash, keystate.h);
+        u32 in[32] = { 0 };
+        uchar hash[64];
 
-    hash[0] &= 248;
-    hash[31] &= 127;
-    hash[31] |= 0x40;
+        sha512_ctx_t keystate;
+        sha512_init(&keystate);
+        to_32bytes_sha2_input(in, key);
+        sha512_update(&keystate, in, 32);
+        sha512_final(&keystate);
+        from_sha512_result(hash, keystate.h);
 
-    bignum256modm a;
-    ge25519 ALIGN(16) A;
-    expand256_modm(a, hash, 32);
-    ge25519_scalarmult_base_niels(&A, a);
+        hash[0] &= 248;
+        hash[31] &= 127;
+        hash[31] |= 0x40;
 
-    uchar pubkey[32];
-    ge25519_pack(pubkey, &A);
+        bignum256modm a;
+        ge25519 ALIGN(16) A;
+        expand256_modm(a, hash, 32);
+        ge25519_scalarmult_base_niels(&A, a);
 
-    if (!match_suffix(pubkey, suffix, suffix_len)) {
-        return;
-    }
+        uchar pubkey[32];
+        ge25519_pack(pubkey, &A);
 
-    const uint prev = atomic_cmpxchg((volatile __global uint *)hit_index, 0xffffffffu, (uint)thread);
-    if (prev == 0xffffffffu) {
-        for (int i = 0; i < 32; i++) {
-            match_private_key[i] = key[i];
-            match_public_key[i] = pubkey[i];
+        if (!match_suffix(pubkey, suffix, suffix_len)) {
+            continue;
+        }
+
+        const uint prev = atomic_cmpxchg((volatile __global uint *)hit_index, 0xffffffffu, (uint)counter);
+        if (prev == 0xffffffffu) {
+            for (int i = 0; i < 32; i++) {
+                match_private_key[i] = key[i];
+                match_public_key[i] = pubkey[i];
+            }
+            return;
         }
     }
 }

@@ -180,17 +180,23 @@ fn find_matching_key_opencl(
     let opencl_batch_size = std::env::var("VANITY_OPENCL_BATCH")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
-        .filter(|v| *v >= 65_536)
+        .filter(|v| *v >= 131_072)
         .unwrap_or(1_048_576);
-    let mut generator = OpenClEd25519Generator::new(opencl_batch_size, matcher.suffix_bytes())?;
+    let keys_per_thread = std::env::var("VANITY_OPENCL_KEYS_PER_THREAD")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(4);
+    let mut generator =
+        OpenClEd25519Generator::new(opencl_batch_size, matcher.suffix_bytes(), keys_per_thread)?;
     let mut attempts = 0u64;
     let start = Instant::now();
     let mut last_progress = start;
     let expected = expected_attempts(&suffix);
 
     println!(
-        "Using OpenCL full-GPU mode. Searching for SSH public key base64 suffix '{}' (batch={}).",
-        suffix, opencl_batch_size
+        "Using OpenCL full-GPU mode. Searching for SSH public key base64 suffix '{}' (batch={}, kpt={}).",
+        suffix, opencl_batch_size, keys_per_thread
     );
     print_expectation_banner(&suffix);
 

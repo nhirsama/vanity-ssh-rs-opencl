@@ -4,7 +4,7 @@ use opencl3::device::{CL_DEVICE_TYPE_GPU, Device, get_all_devices};
 use opencl3::kernel::{ExecuteKernel, Kernel};
 use opencl3::memory::{Buffer, CL_MEM_READ_ONLY, CL_MEM_WRITE_ONLY};
 use opencl3::program::Program;
-use opencl3::types::{CL_BLOCKING, cl_uchar, cl_uint};
+use opencl3::types::{CL_BLOCKING, cl_uchar, cl_uint, cl_ulong};
 use rand::RngCore;
 use rand::rngs::OsRng;
 use std::ptr;
@@ -62,11 +62,25 @@ pub struct OpenClEd25519Generator {
     key_root: Buffer<cl_uchar>,
     suffix: Buffer<cl_uchar>,
     suffix_len: cl_uint,
+    keys_per_thread: cl_uint,
+    counter_base: cl_ulong,
+    global_work_size: usize,
     batch_size: usize,
 }
 
 impl OpenClEd25519Generator {
-    pub fn new(batch_size: usize, suffix_bytes: &[u8]) -> Result<Self, String> {
+    pub fn new(
+        batch_size: usize,
+        suffix_bytes: &[u8],
+        keys_per_thread: u32,
+    ) -> Result<Self, String> {
+        if keys_per_thread == 0 {
+            return Err("keys_per_thread must be > 0".to_string());
+        }
+        let global_work_size = batch_size / keys_per_thread as usize;
+        if global_work_size == 0 || global_work_size * keys_per_thread as usize != batch_size {
+            return Err("batch size must be divisible by keys_per_thread".to_string());
+        }
         let device_id = *get_all_devices(CL_DEVICE_TYPE_GPU)
             .map_err(|e| format!("failed to query OpenCL GPU devices: {e}"))?
             .first()
@@ -124,6 +138,9 @@ impl OpenClEd25519Generator {
             key_root,
             suffix,
             suffix_len: suffix_bytes.len() as cl_uint,
+            keys_per_thread,
+            counter_base: 0,
+            global_work_size,
             batch_size,
         })
     }
@@ -154,10 +171,13 @@ impl OpenClEd25519Generator {
                 .set_arg(&self.key_root)
                 .set_arg(&self.suffix)
                 .set_arg(&self.suffix_len)
-                .set_global_work_size(self.batch_size)
+                .set_arg(&self.counter_base)
+                .set_arg(&self.keys_per_thread)
+                .set_global_work_size(self.global_work_size)
                 .enqueue_nd_range(&self.queue)
                 .map_err(|e| format!("failed to enqueue kernel: {e}"))?
         };
+        self.counter_base = self.counter_base.wrapping_add(self.batch_size as cl_ulong);
 
         let wait_events = [kernel_event.get()];
         unsafe {
