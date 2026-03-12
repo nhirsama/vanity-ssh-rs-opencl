@@ -1,10 +1,11 @@
 use clap::Parser;
 use num_cpus;
+use num_format::{Locale, ToFormattedString};
 use std::io::{self, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, channel};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod cli;
 mod core;
@@ -55,6 +56,7 @@ fn find_matching_key(n_threads: usize, suffix: String, matcher: Arc<SuffixMatche
         "Using {} threads. Searching for SSH public key base64 suffix '{}'.",
         n_threads, suffix
     );
+    print_expectation_banner(&suffix);
 
     let handles = spawn_worker_threads(
         n_threads,
@@ -115,6 +117,36 @@ fn print_progress(start: Instant, total_attempts: &AtomicU64) {
     let _ = io::stdout().flush();
 }
 
+fn print_expectation_banner(suffix: &str) {
+    let expected = expected_attempts(suffix);
+    let expected_display = if expected.is_finite() && expected <= u64::MAX as f64 {
+        (expected as u64).to_formatted_string(&Locale::en)
+    } else {
+        "∞".to_string()
+    };
+    println!(
+        "Target suffix '{}' (len={}): expected attempts ~ {}",
+        suffix,
+        suffix.len(),
+        expected_display
+    );
+}
+
+fn expected_attempts(suffix: &str) -> f64 {
+    64f64.powi(suffix.len() as i32)
+}
+
+fn format_eta(expected_attempts: f64, rate: f64) -> String {
+    if rate <= 0.0 || !expected_attempts.is_finite() {
+        return "unknown".to_string();
+    }
+    let seconds = expected_attempts / rate;
+    if !seconds.is_finite() || seconds > 31_536_000_000.0 {
+        return "very long".to_string();
+    }
+    humantime::format_duration(Duration::from_secs_f64(seconds)).to_string()
+}
+
 fn output_filename(suffix: &str) -> String {
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -145,20 +177,26 @@ fn find_matching_key_opencl(
         );
     }
 
-    const OPENCL_BATCH_SIZE: usize = 262144;
-    let mut generator = OpenClEd25519Generator::new(OPENCL_BATCH_SIZE, matcher.suffix_bytes())?;
+    let opencl_batch_size = std::env::var("VANITY_OPENCL_BATCH")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|v| *v >= 65_536)
+        .unwrap_or(1_048_576);
+    let mut generator = OpenClEd25519Generator::new(opencl_batch_size, matcher.suffix_bytes())?;
     let mut attempts = 0u64;
     let start = Instant::now();
     let mut last_progress = start;
+    let expected = expected_attempts(&suffix);
 
     println!(
-        "Using OpenCL-assisted mode. Searching for SSH public key base64 suffix '{}'.",
-        suffix
+        "Using OpenCL full-GPU mode. Searching for SSH public key base64 suffix '{}' (batch={}).",
+        suffix, opencl_batch_size
     );
+    print_expectation_banner(&suffix);
 
     loop {
         let hit = generator.find_match_in_next_batch()?;
-        attempts += OPENCL_BATCH_SIZE as u64;
+        attempts += opencl_batch_size as u64;
 
         if let Some((private_bytes, public_bytes)) = hit {
             let mut secret_key = ed25519_dalek::SecretKey::default();
@@ -192,8 +230,10 @@ fn find_matching_key_opencl(
                 0.0
             };
             print!(
-                "\rProgress: attempts={} | rate={:.0} keys/s",
-                attempts, rate
+                "\rProgress: attempts={} | rate={:.0} keys/s | est. {}",
+                attempts.to_formatted_string(&Locale::en),
+                rate,
+                format_eta(expected, rate)
             );
             let _ = io::stdout().flush();
             last_progress = now;
