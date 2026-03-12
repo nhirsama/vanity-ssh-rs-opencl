@@ -65,6 +65,7 @@ pub struct OpenClEd25519Generator {
     keys_per_thread: cl_uint,
     counter_base: cl_ulong,
     global_work_size: usize,
+    local_work_size: Option<usize>,
     batch_size: usize,
 }
 
@@ -73,6 +74,7 @@ impl OpenClEd25519Generator {
         batch_size: usize,
         suffix_bytes: &[u8],
         keys_per_thread: u32,
+        local_work_size: Option<usize>,
     ) -> Result<Self, String> {
         if keys_per_thread == 0 {
             return Err("keys_per_thread must be > 0".to_string());
@@ -80,6 +82,11 @@ impl OpenClEd25519Generator {
         let global_work_size = batch_size / keys_per_thread as usize;
         if global_work_size == 0 || global_work_size * keys_per_thread as usize != batch_size {
             return Err("batch size must be divisible by keys_per_thread".to_string());
+        }
+        if let Some(lws) = local_work_size {
+            if lws == 0 || global_work_size % lws != 0 {
+                return Err("local_work_size must divide global_work_size".to_string());
+            }
         }
         let device_id = *get_all_devices(CL_DEVICE_TYPE_GPU)
             .map_err(|e| format!("failed to query OpenCL GPU devices: {e}"))?
@@ -141,6 +148,7 @@ impl OpenClEd25519Generator {
             keys_per_thread,
             counter_base: 0,
             global_work_size,
+            local_work_size,
             batch_size,
         })
     }
@@ -163,18 +171,23 @@ impl OpenClEd25519Generator {
                 .map_err(|e| format!("failed to reset hit index: {e}"))?;
         }
 
-        let kernel_event = unsafe {
-            ExecuteKernel::new(&self.kernel)
-                .set_arg(&self.match_private_key)
+        let mut exec = ExecuteKernel::new(&self.kernel);
+        unsafe {
+            exec.set_arg(&self.match_private_key)
                 .set_arg(&self.match_public_key)
                 .set_arg(&self.hit_index)
                 .set_arg(&self.key_root)
                 .set_arg(&self.suffix)
                 .set_arg(&self.suffix_len)
                 .set_arg(&self.counter_base)
-                .set_arg(&self.keys_per_thread)
-                .set_global_work_size(self.global_work_size)
-                .enqueue_nd_range(&self.queue)
+                .set_arg(&self.keys_per_thread);
+        }
+        exec.set_global_work_size(self.global_work_size);
+        if let Some(lws) = self.local_work_size {
+            exec.set_local_work_size(lws);
+        }
+        let kernel_event = unsafe {
+            exec.enqueue_nd_range(&self.queue)
                 .map_err(|e| format!("failed to enqueue kernel: {e}"))?
         };
         self.counter_base = self.counter_base.wrapping_add(self.batch_size as cl_ulong);

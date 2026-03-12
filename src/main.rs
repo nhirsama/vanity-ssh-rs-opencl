@@ -187,8 +187,16 @@ fn find_matching_key_opencl(
         .and_then(|v| v.parse::<u32>().ok())
         .filter(|v| *v > 0)
         .unwrap_or(4);
-    let mut generator =
-        OpenClEd25519Generator::new(opencl_batch_size, matcher.suffix_bytes(), keys_per_thread)?;
+    let local_work_size = std::env::var("VANITY_OPENCL_LWS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|v| *v > 0);
+    let mut generator = OpenClEd25519Generator::new(
+        opencl_batch_size,
+        matcher.suffix_bytes(),
+        keys_per_thread,
+        local_work_size,
+    )?;
     let mut attempts = 0u64;
     let start = Instant::now();
     let mut last_progress = start;
@@ -198,6 +206,9 @@ fn find_matching_key_opencl(
         "Using OpenCL full-GPU mode. Searching for SSH public key base64 suffix '{}' (batch={}, kpt={}).",
         suffix, opencl_batch_size, keys_per_thread
     );
+    if let Some(lws) = local_work_size {
+        println!("OpenCL local work size: {}", lws);
+    }
     print_expectation_banner(&suffix);
 
     loop {
