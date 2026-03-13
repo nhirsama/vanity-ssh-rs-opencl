@@ -4,7 +4,7 @@ use std::sync::mpsc::Sender;
 use std::thread;
 
 use crate::core::keypair::{BATCH_SIZE, BatchSearcher};
-use crate::core::pattern::SuffixMatcher;
+use crate::worker::MatchPredicate;
 use crate::worker::generator::generate_and_check_batch;
 use crate::worker::message::SearchHit;
 
@@ -13,15 +13,15 @@ pub fn spawn_worker_threads(
     tx: Sender<SearchHit>,
     stop_flag: Arc<AtomicBool>,
     total_attempts: Arc<AtomicU64>,
-    matcher: Arc<SuffixMatcher>,
+    predicate: Arc<MatchPredicate>,
 ) -> Vec<thread::JoinHandle<()>> {
     (0..n_threads)
         .map(|_| {
             let tx = tx.clone();
             let stop_flag = Arc::clone(&stop_flag);
             let total_attempts = Arc::clone(&total_attempts);
-            let matcher = Arc::clone(&matcher);
-            thread::spawn(move || run_worker_loop(tx, stop_flag, total_attempts, matcher))
+            let predicate = Arc::clone(&predicate);
+            thread::spawn(move || run_worker_loop(tx, stop_flag, total_attempts, predicate))
         })
         .collect()
 }
@@ -30,7 +30,7 @@ pub fn run_worker_loop(
     tx: Sender<SearchHit>,
     stop_flag: Arc<AtomicBool>,
     total_attempts: Arc<AtomicU64>,
-    matcher: Arc<SuffixMatcher>,
+    predicate: Arc<MatchPredicate>,
 ) {
     let mut searcher = BatchSearcher::new(BATCH_SIZE);
 
@@ -39,7 +39,7 @@ pub fn run_worker_loop(
             break;
         }
 
-        let result = generate_and_check_batch(&mut searcher, &matcher);
+        let result = generate_and_check_batch(&mut searcher, |bytes| predicate(bytes));
         let attempts =
             total_attempts.fetch_add(BATCH_SIZE as u64, Ordering::Relaxed) + BATCH_SIZE as u64;
 

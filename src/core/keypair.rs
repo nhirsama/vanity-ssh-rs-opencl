@@ -83,7 +83,7 @@ pub fn generate_keypair_batch(batch_size: usize) -> Vec<KeyPair> {
 
     secret_keys
         .into_iter()
-        .zip(compressed_points.into_iter())
+        .zip(compressed_points)
         .map(|(secret_key, compressed)| KeyPair {
             secret_key,
             public_key: compressed,
@@ -105,7 +105,7 @@ pub fn find_keypair_from_secret_bytes_batch<P>(secret_bytes: &[u8], predicate: P
 where
     P: Fn(&[u8; 32]) -> bool,
 {
-    if !secret_bytes.len().is_multiple_of(32) {
+    if secret_bytes.len() % 32 != 0 {
         return None;
     }
 
@@ -149,7 +149,7 @@ pub fn find_keypair_from_secret_bytes_batch_parallel<P>(
 where
     P: Fn(&[u8; 32]) -> bool + Sync,
 {
-    if !secret_bytes.len().is_multiple_of(32) || secret_bytes.is_empty() || splits == 0 {
+    if secret_bytes.len() % 32 != 0 || secret_bytes.is_empty() || splits == 0 {
         return None;
     }
 

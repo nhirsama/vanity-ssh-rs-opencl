@@ -2,10 +2,11 @@ use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_m
 use std::{hint::black_box, time::Duration};
 use vanity_ssh_rs::core::keypair::bench_helpers::*;
 use vanity_ssh_rs::core::keypair::{BATCH_SIZE, BatchSearcher, generate_keypair_batch};
-use vanity_ssh_rs::core::pattern::{DEFAULT_TARGET_SUFFIX, SuffixMatcher};
+use vanity_ssh_rs::core::pattern::SuffixMatcher;
 use vanity_ssh_rs::worker::generator::generate_and_check_batch;
 
 const MEASUREMENT_SECS: u64 = 10;
+const TARGET_SUFFIX: &str = "/+nhir";
 
 fn measurement_time() -> Duration {
     Duration::from_secs(MEASUREMENT_SECS)
@@ -36,7 +37,7 @@ fn bench_check_suffix_batch(c: &mut Criterion) {
         BenchmarkId::from_parameter(BATCH_SIZE),
         &BATCH_SIZE,
         |b, &size| {
-            let matcher = SuffixMatcher::new(DEFAULT_TARGET_SUFFIX).unwrap();
+            let matcher = SuffixMatcher::new(TARGET_SUFFIX).unwrap();
             b.iter(|| {
                 let key_pairs = generate_keypair_batch(size);
                 let hits = key_pairs
@@ -54,11 +55,13 @@ fn bench_generate_and_check_batch(c: &mut Criterion) {
     let mut group = c.benchmark_group("generate_and_check_batch");
     group.measurement_time(measurement_time());
     group.throughput(Throughput::Elements(BATCH_SIZE as u64));
-    let matcher = SuffixMatcher::new(DEFAULT_TARGET_SUFFIX).unwrap();
+    let matcher = SuffixMatcher::new(TARGET_SUFFIX).unwrap();
     let mut searcher = BatchSearcher::new(BATCH_SIZE);
     group.bench_function("generate_and_check_batch", |b| {
         b.iter(|| {
-            let result = generate_and_check_batch(&mut searcher, &matcher);
+            let result = generate_and_check_batch(&mut searcher, |bytes| {
+                matcher.is_match_public_key_bytes(bytes)
+            });
             black_box(result)
         })
     });

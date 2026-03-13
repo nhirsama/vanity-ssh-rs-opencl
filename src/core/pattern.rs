@@ -1,7 +1,134 @@
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use regex::Regex;
+use std::fmt;
+
 use crate::core::keypair::KeyPair;
 
-pub const DEFAULT_TARGET_SUFFIX: &str = "/+nhir";
+pub const MAX_FAST_SUFFIX_LEN: usize = 6;
 const BASE64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+#[derive(Clone, Debug)]
+pub enum Pattern {
+    Suffix(String),
+    Regex(Regex),
+}
+
+impl Pattern {
+    pub fn parse(input: &str) -> Result<Self, String> {
+        if input.is_empty() {
+            return Err("pattern must not be empty".to_string());
+        }
+
+        if input.len() >= 2 && input.starts_with('/') && input.ends_with('/') {
+            let expr = &input[1..input.len() - 1];
+            let regex = Regex::new(expr)
+                .map_err(|err| format!("invalid regex pattern '{input}': {err}"))?;
+            Ok(Self::Regex(regex))
+        } else {
+            Ok(Self::Suffix(input.to_string()))
+        }
+    }
+
+    pub fn matches_payload(&self, payload: &str) -> bool {
+        match self {
+            Self::Suffix(suffix) => payload.ends_with(suffix),
+            Self::Regex(regex) => regex.is_match(payload),
+        }
+    }
+}
+
+impl fmt::Display for Pattern {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Suffix(suffix) => write!(f, "{suffix}"),
+            Self::Regex(regex) => write!(f, "/{}/", regex.as_str()),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct PatternSet {
+    patterns: Vec<Pattern>,
+    fast_suffixes: Vec<SuffixMatcher>,
+    opencl_suffix: Option<SuffixMatcher>,
+}
+
+impl PatternSet {
+    pub fn new(inputs: &[String]) -> Result<Self, String> {
+        if inputs.is_empty() {
+            return Err("at least one pattern is required".to_string());
+        }
+
+        let mut patterns = Vec::with_capacity(inputs.len());
+        let mut fast_suffixes = Vec::new();
+        for input in inputs {
+            let pattern = Pattern::parse(input)?;
+            if let Pattern::Suffix(suffix) = &pattern {
+                if let Ok(matcher) = SuffixMatcher::new(suffix) {
+                    fast_suffixes.push(matcher);
+                }
+            }
+            patterns.push(pattern);
+        }
+
+        let opencl_suffix = if patterns.len() == 1 {
+            match &patterns[0] {
+                Pattern::Suffix(suffix) => SuffixMatcher::new(suffix).ok(),
+                Pattern::Regex(_) => None,
+            }
+        } else {
+            None
+        };
+
+        Ok(Self {
+            patterns,
+            fast_suffixes,
+            opencl_suffix,
+        })
+    }
+
+    pub fn patterns_display(&self) -> String {
+        self.patterns
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    pub fn matches_public_key_bytes(&self, public_key_bytes: &[u8; 32]) -> bool {
+        if self
+            .fast_suffixes
+            .iter()
+            .any(|matcher| matcher.is_match_public_key_bytes(public_key_bytes))
+        {
+            return true;
+        }
+
+        if self.patterns.len() == self.fast_suffixes.len() {
+            return false;
+        }
+
+        let payload = encode_openssh_public_key_blob(public_key_bytes);
+        self.patterns
+            .iter()
+            .any(|pattern| pattern.matches_payload(&payload))
+    }
+
+    pub fn first_match_label_for_public_key_bytes(
+        &self,
+        public_key_bytes: &[u8; 32],
+    ) -> Option<String> {
+        let payload = encode_openssh_public_key_blob(public_key_bytes);
+        self.patterns
+            .iter()
+            .find(|pattern| pattern.matches_payload(&payload))
+            .map(ToString::to_string)
+    }
+
+    pub fn opencl_suffix_bytes(&self) -> Option<&[u8]> {
+        self.opencl_suffix.as_ref().map(SuffixMatcher::suffix_bytes)
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct SuffixMatcher {
@@ -10,8 +137,10 @@ pub struct SuffixMatcher {
 
 impl SuffixMatcher {
     pub fn new(suffix: &str) -> Result<Self, String> {
-        if suffix.is_empty() || suffix.len() > 6 {
-            return Err("suffix length must be between 1 and 6".to_string());
+        if suffix.is_empty() || suffix.len() > MAX_FAST_SUFFIX_LEN {
+            return Err(format!(
+                "suffix length must be between 1 and {MAX_FAST_SUFFIX_LEN}"
+            ));
         }
         if !suffix.bytes().all(is_base64_char) {
             return Err("suffix contains non-base64 characters".to_string());
@@ -41,6 +170,15 @@ fn is_base64_char(ch: u8) -> bool {
     ch.is_ascii_alphanumeric() || ch == b'+' || ch == b'/'
 }
 
+pub fn encode_openssh_public_key_blob(public_key: &[u8; 32]) -> String {
+    let mut blob = Vec::with_capacity(4 + 11 + 4 + 32);
+    blob.extend_from_slice(&11u32.to_be_bytes());
+    blob.extend_from_slice(b"ssh-ed25519");
+    blob.extend_from_slice(&32u32.to_be_bytes());
+    blob.extend_from_slice(public_key);
+    STANDARD.encode(blob)
+}
+
 fn target_suffix_chars(public_key_bytes: &[u8; 32]) -> [u8; 6] {
     let c63 =
         BASE64_TABLE[(((public_key_bytes[27] & 0x0f) << 2) | (public_key_bytes[28] >> 6)) as usize];
@@ -56,17 +194,9 @@ fn target_suffix_chars(public_key_bytes: &[u8; 32]) -> [u8; 6] {
 
 #[cfg(test)]
 mod tests {
-    use super::{SuffixMatcher, target_suffix_chars};
-    use base64::{Engine as _, engine::general_purpose::STANDARD};
-
-    fn encode_openssh_public_key_blob(public_key: &[u8; 32]) -> String {
-        let mut blob = Vec::with_capacity(4 + 11 + 4 + 32);
-        blob.extend_from_slice(&11u32.to_be_bytes());
-        blob.extend_from_slice(b"ssh-ed25519");
-        blob.extend_from_slice(&32u32.to_be_bytes());
-        blob.extend_from_slice(public_key);
-        STANDARD.encode(blob)
-    }
+    use super::{
+        Pattern, PatternSet, SuffixMatcher, encode_openssh_public_key_blob, target_suffix_chars,
+    };
 
     #[test]
     fn fast_path_suffix_matches_full_base64_encoding() {
@@ -102,9 +232,38 @@ mod tests {
     }
 
     #[test]
-    fn matcher_rejects_invalid_suffix() {
+    fn matcher_rejects_invalid_fast_suffix() {
         assert!(SuffixMatcher::new("").is_err());
         assert!(SuffixMatcher::new("toolong").is_err());
         assert!(SuffixMatcher::new("abc=").is_err());
+    }
+
+    #[test]
+    fn parses_suffix_and_regex_patterns() {
+        let suffix = Pattern::parse("nhir").unwrap();
+        let regex = Pattern::parse("/(?i)nhir$/").unwrap();
+        assert!(matches!(suffix, Pattern::Suffix(_)));
+        assert!(matches!(regex, Pattern::Regex(_)));
+    }
+
+    #[test]
+    fn pattern_set_matches_long_suffix_and_regex() {
+        let mut public_key = [0u8; 32];
+        public_key[0] = 1;
+        public_key[1] = 2;
+        public_key[2] = 3;
+        public_key[27] = 0x1a;
+        public_key[28] = 0x2b;
+        public_key[29] = 0x3c;
+        public_key[30] = 0x4d;
+        public_key[31] = 0x5e;
+
+        let payload = encode_openssh_public_key_blob(&public_key);
+        let long_suffix = payload[payload.len() - 8..].to_string();
+        let last_three = &payload[payload.len() - 3..];
+        let regex = format!("/{}$/", regex::escape(last_three));
+        let inputs = vec![long_suffix, regex];
+        let set = PatternSet::new(&inputs).unwrap();
+        assert!(set.matches_public_key_bytes(&public_key));
     }
 }

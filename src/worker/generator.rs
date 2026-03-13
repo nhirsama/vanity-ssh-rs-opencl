@@ -1,9 +1,8 @@
 use crate::core::keypair::{BatchSearcher, KeyPair};
-use crate::core::pattern::SuffixMatcher;
 
-pub fn generate_and_check_batch(
-    searcher: &mut BatchSearcher,
-    matcher: &SuffixMatcher,
-) -> Option<KeyPair> {
-    searcher.find_keypair_in_next_batch(|bytes| matcher.is_match_public_key_bytes(bytes))
+pub fn generate_and_check_batch<P>(searcher: &mut BatchSearcher, predicate: P) -> Option<KeyPair>
+where
+    P: Fn(&[u8; 32]) -> bool,
+{
+    searcher.find_keypair_in_next_batch(predicate)
 }

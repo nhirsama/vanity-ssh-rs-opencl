@@ -69,6 +69,8 @@ pub struct OpenClEd25519Generator {
     batch_size: usize,
 }
 
+pub type OpenClMatch = ([u8; 32], [u8; 32]);
+
 impl OpenClEd25519Generator {
     pub fn new(
         batch_size: usize,
@@ -153,7 +155,7 @@ impl OpenClEd25519Generator {
         })
     }
 
-    pub fn find_match_in_next_batch(&mut self) -> Result<Option<([u8; 32], [u8; 32])>, String> {
+    pub fn find_match_in_next_batch(&mut self) -> Result<Option<OpenClMatch>, String> {
         let mut private_out = [0u8; 32];
         let mut public_out = [0u8; 32];
         let mut hit_out = [u32::MAX];
