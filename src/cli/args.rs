@@ -1,21 +1,28 @@
-use clap::Parser;
+use clap::{Parser, ValueEnum};
+
+#[derive(Clone, Debug, ValueEnum)]
+pub enum Backend {
+    Cpu,
+    Opencl,
+}
 
 #[derive(Parser)]
 #[command(author, version, about, long_about = None)]
 pub struct Args {
-    /// The patterns to match in the public key. Use /regex/ for regex patterns, otherwise matches suffix.
-    /// Multiple patterns can be specified, any match will be accepted.
+    /// Patterns to match against the SSH public key payload.
+    /// Plain text means suffix match. Use /regex/ for regex matching.
+    #[arg(value_name = "PATTERN", required = true, num_args = 1..)]
     pub patterns: Vec<String>,
 
-    /// Number of threads to use (defaults to number of CPU cores)
+    /// Number of threads to use (defaults to number of physical CPU cores)
     #[arg(short, long)]
     pub threads: Option<usize>,
 
-    /// ntfy.sh topic to notify when key is found
+    /// Send notification to ntfy.sh topic when a key is found.
     #[arg(long)]
     pub ntfy: Option<String>,
 
-    #[arg(long, short, default_value = "false")]
-    /// Stop after first match
-    pub stop_after_match: bool,
+    /// Compute backend. Defaults to OpenCL and falls back to CPU when needed.
+    #[arg(long, value_enum, default_value_t = Backend::Opencl)]
+    pub backend: Backend,
 }

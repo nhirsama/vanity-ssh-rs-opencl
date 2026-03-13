@@ -14,8 +14,8 @@ pub fn save_keypair_to_files(keypair: &KeyPair, filename: &str) -> std::io::Resu
     let ed25519_keypair = create_ssh_keypair_from_ed25519_keys(keypair);
     let private_key = PrivateKey::from(ed25519_keypair);
 
-    write_public_key_to_file(&private_key, &filename)?;
-    write_private_key_to_file(&private_key, &filename)?;
+    write_public_key_to_file(&private_key, filename)?;
+    write_private_key_to_file(&private_key, filename)?;
 
     Ok(())
 }

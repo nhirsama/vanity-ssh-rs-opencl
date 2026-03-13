@@ -1,55 +1,101 @@
 # vanity-ssh-rs
 
-Generate SSH key pairs with custom patterns in the public key.
+Generate Ed25519 SSH key pairs whose public key payload matches user-defined patterns.
+
+This repository is an OpenCL-focused fork/modification of the upstream project:
+`https://github.com/mogottsch/vanity-ssh-rs`.
+
+中文文档： [README.zh-CN.md](README.zh-CN.md)
+
+`vanity-ssh-rs` supports:
+- Source-project style pattern input: multiple plain suffixes and `/regex/`
+- OpenCL-first search by default with automatic fallback to CPU
+- Deterministic key file output in `out/` with secure permissions on Unix
 
 ![screenshot](screenshot.png)
 
-## Install
+## Installation
 
 ```bash
 cargo install vanity-ssh-rs
 ```
 
-## Usage
+Or build from source:
 
 ```bash
-vanity-ssh-rs <pattern1> [<pattern2> ...] [-t <threads>] [--ntfy <topic>]
+cargo build --release
 ```
 
-**Patterns:**
+## Quick Start
 
-- Plain text: matches suffix (e.g., `yee` matches keys ending with "yee")
-- `/regex/`: matches regex pattern (e.g., `/(?i)hello/` for case-insensitive "hello")
-- Multiple patterns: any match will be accepted
-
-**Options:**
-
-- `-t <threads>`: Number of threads (defaults to CPU count)
-- `--ntfy <topic>`: Send notification to [ntfy.sh](https://ntfy.sh) topic when found
-
-## Examples
+Find a key ending with `nhir` (OpenCL by default):
 
 ```bash
-# Find a key ending with "yee"
-vanity-ssh-rs yee
-
-# Match any of several patterns
-vanity-ssh-rs yee woo "/(?i)hello/"
-
-# With notification when found
-vanity-ssh-rs yee --ntfy mytopic
-
-# Use more threads for faster generation
-vanity-ssh-rs yee -t 8
+vanity-ssh-rs nhir
 ```
 
-Generated keys are saved to the `out/` directory.
-
-## Benchmarking
-
-Run benchmarks to measure key generation performance:
+Match any of multiple suffixes:
 
 ```bash
-cargo bench --bench key_generation
+vanity-ssh-rs nhir yee woo
 ```
 
+Use a regex pattern:
+
+```bash
+vanity-ssh-rs "/(?i)nhir$/"
+```
+
+Force CPU backend:
+
+```bash
+vanity-ssh-rs nhir --backend cpu --threads 8
+```
+
+Generated files are written to `out/`:
+- `out/pattern_<normalized_pattern>_<unix_ts>`
+- `out/pattern_<normalized_pattern>_<unix_ts>.pub`
+
+## CLI
+
+```text
+Usage: vanity-ssh-rs [OPTIONS] <PATTERN>...
+
+Options:
+  -t, --threads <THREADS>  Number of CPU worker threads
+      --ntfy <NTFY>        Send notification to ntfy.sh topic
+      --backend <BACKEND>  cpu | opencl (default: opencl)
+  -h, --help
+  -V, --version
+```
+
+`PATTERN` behavior:
+- Plain text: suffix match against public key payload
+- `/regex/`: regex match against public key payload
+- Multiple patterns: any pattern match is accepted
+
+## OpenCL Tuning
+
+The OpenCL backend can be tuned with environment variables:
+
+- `VANITY_OPENCL_BATCH` (default: `1048576`, minimum: `131072`)
+- `VANITY_OPENCL_KEYS_PER_THREAD` (default: `4`, must be > `0`)
+- `VANITY_OPENCL_LWS` (optional local work size, must divide global size)
+
+Example:
+
+```bash
+VANITY_OPENCL_BATCH=2097152 VANITY_OPENCL_KEYS_PER_THREAD=8 vanity-ssh-rs nhir
+```
+
+OpenCL fast path note:
+- Current GPU kernel accelerates exactly one plain base64 suffix with length `1..=6`.
+- For regex/multi-pattern/long-suffix searches, the app automatically falls back to CPU while keeping source-style pattern semantics.
+
+## Development
+
+```bash
+cargo fmt --all
+cargo clippy --all-targets --all-features -- -D warnings
+cargo test --all-targets --all-features
+```

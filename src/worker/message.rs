@@ -1,4 +1,5 @@
-use crate::core::{keypair::KeyPair, pattern::Pattern};
+use crate::core::keypair::KeyPair;
+use crate::core::pattern::Pattern;
 
 pub struct SearchHit {
     pub key_pair: KeyPair,

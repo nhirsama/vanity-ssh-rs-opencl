@@ -1,17 +1,8 @@
-use crate::core::keypair::{BATCH_SIZE, KeyPair, generate_keypair_batch};
-use crate::core::pattern::{Pattern, public_key_matches_pattern};
+use crate::core::keypair::{BatchSearcher, KeyPair};
 
-pub fn generate_and_check_batch(patterns: &[Pattern]) -> Option<(KeyPair, Pattern)> {
-    let keypairs = generate_keypair_batch(BATCH_SIZE);
-
-    for keypair in keypairs {
-        if let Some(pattern) = patterns
-            .iter()
-            .find(|p| public_key_matches_pattern(&keypair, p))
-        {
-            return Some((keypair, pattern.clone()));
-        }
-    }
-
-    None
+pub fn generate_and_check_batch<P>(searcher: &mut BatchSearcher, predicate: P) -> Option<KeyPair>
+where
+    P: Fn(&[u8; 32]) -> bool,
+{
+    searcher.find_keypair_in_next_batch(predicate)
 }
