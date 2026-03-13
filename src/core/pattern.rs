@@ -1,6 +1,9 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use humantime::format_duration;
 use regex::Regex;
 use std::fmt;
+use std::hash::{Hash, Hasher};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::core::keypair::KeyPair;
 
@@ -12,6 +15,27 @@ pub enum Pattern {
     Suffix(String),
     Regex(Regex),
 }
+
+impl Hash for Pattern {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        match self {
+            Self::Suffix(suffix) => suffix.hash(state),
+            Self::Regex(regex) => regex.as_str().hash(state),
+        }
+    }
+}
+
+impl PartialEq for Pattern {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Suffix(lhs), Self::Suffix(rhs)) => lhs == rhs,
+            (Self::Regex(lhs), Self::Regex(rhs)) => lhs.as_str() == rhs.as_str(),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Pattern {}
 
 impl Pattern {
     pub fn parse(input: &str) -> Result<Self, String> {
@@ -34,6 +58,44 @@ impl Pattern {
             Self::Suffix(suffix) => payload.ends_with(suffix),
             Self::Regex(regex) => regex.is_match(payload),
         }
+    }
+
+    pub fn probability(&self) -> Option<f64> {
+        match self {
+            Self::Suffix(suffix) => Some(1.0 / 64f64.powi(suffix.len() as i32)),
+            Self::Regex(_) => None,
+        }
+    }
+
+    pub fn estimate_time(&self, keys_per_second: f64) -> Option<String> {
+        if keys_per_second <= 0.0 {
+            return Some("unknown".to_string());
+        }
+
+        self.probability().map(|probability| {
+            let expected_attempts = 1.0 / probability;
+            let seconds = expected_attempts / keys_per_second;
+            if !seconds.is_finite() || seconds > u64::MAX as f64 {
+                return "∞".to_string();
+            }
+            format_duration(Duration::from_secs_f64(seconds)).to_string()
+        })
+    }
+
+    pub fn to_filename(&self) -> String {
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system time before UNIX_EPOCH")
+            .as_secs();
+        let label = match self {
+            Self::Suffix(suffix) => suffix.clone(),
+            Self::Regex(regex) => regex.as_str().to_string(),
+        };
+        let normalized: String = label
+            .chars()
+            .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
+            .collect();
+        format!("pattern_{}_{}", normalized, timestamp)
     }
 }
 
@@ -95,6 +157,10 @@ impl PatternSet {
             .join(", ")
     }
 
+    pub fn patterns(&self) -> &[Pattern] {
+        &self.patterns
+    }
+
     pub fn matches_public_key_bytes(&self, public_key_bytes: &[u8; 32]) -> bool {
         if self
             .fast_suffixes
@@ -118,11 +184,19 @@ impl PatternSet {
         &self,
         public_key_bytes: &[u8; 32],
     ) -> Option<String> {
+        self.first_match_pattern_for_public_key_bytes(public_key_bytes)
+            .map(|pattern| pattern.to_string())
+    }
+
+    pub fn first_match_pattern_for_public_key_bytes(
+        &self,
+        public_key_bytes: &[u8; 32],
+    ) -> Option<Pattern> {
         let payload = encode_openssh_public_key_blob(public_key_bytes);
         self.patterns
             .iter()
             .find(|pattern| pattern.matches_payload(&payload))
-            .map(ToString::to_string)
+            .cloned()
     }
 
     pub fn opencl_suffix_bytes(&self) -> Option<&[u8]> {

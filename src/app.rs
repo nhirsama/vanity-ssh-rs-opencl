@@ -1,15 +1,18 @@
 use crate::cli::{Args, Backend};
 use crate::core::keypair::KeyPair;
-use crate::core::pattern::PatternSet;
+use crate::core::pattern::{Pattern, PatternSet};
 use crate::gpu::opencl::{OpenClEd25519Generator, list_gpu_devices};
 use crate::manager::{
     ManagerError, expected_attempts_from_suffix_len, persist_and_report_match,
-    print_expectation_banner, print_progress_line, run_cpu_search,
+    print_expectation_banner, print_progress_line, run_manager,
 };
+use crate::worker::spawn_worker_threads;
 use curve25519_dalek::edwards::CompressedEdwardsY;
 use std::fmt;
 use std::io;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::channel;
 use std::time::Instant;
 
 #[derive(Debug)]
@@ -68,8 +71,10 @@ pub fn run(args: Args) -> Result<(), AppError> {
     );
 
     match args.backend {
-        Backend::Cpu => run_cpu_search(n_threads, Arc::clone(&pattern_set), args.ntfy.as_deref())
-            .map_err(Into::into),
+        Backend::Cpu => {
+            find_matching_key_cpu(n_threads, Arc::clone(&pattern_set), args.ntfy.as_deref())
+                .map_err(Into::into)
+        }
         Backend::Opencl => {
             if let Some(suffix_bytes) = pattern_set.opencl_suffix_bytes() {
                 match find_matching_key_opencl(
@@ -81,7 +86,7 @@ pub fn run(args: Args) -> Result<(), AppError> {
                     Err(err) => {
                         eprintln!("OpenCL backend unavailable: {err}");
                         eprintln!("Falling back to CPU backend.");
-                        run_cpu_search(n_threads, pattern_set, args.ntfy.as_deref())
+                        find_matching_key_cpu(n_threads, pattern_set, args.ntfy.as_deref())
                             .map_err(Into::into)
                     }
                 }
@@ -90,10 +95,40 @@ pub fn run(args: Args) -> Result<(), AppError> {
                     "OpenCL fast path currently supports exactly one plain base64 suffix with length 1..=6."
                 );
                 eprintln!("Falling back to CPU backend for the provided patterns.");
-                run_cpu_search(n_threads, pattern_set, args.ntfy.as_deref()).map_err(Into::into)
+                find_matching_key_cpu(n_threads, pattern_set, args.ntfy.as_deref())
+                    .map_err(Into::into)
             }
         }
     }
+}
+
+fn find_matching_key_cpu(
+    n_threads: usize,
+    pattern_set: Arc<PatternSet>,
+    ntfy_topic: Option<&str>,
+) -> Result<(), ManagerError> {
+    let start = Instant::now();
+    let (tx, rx) = channel();
+    let stop_flag = Arc::new(AtomicBool::new(false));
+
+    println!("Using {} threads for parallel processing.", n_threads);
+    let handles = spawn_worker_threads(
+        n_threads,
+        Arc::clone(&pattern_set),
+        tx,
+        Arc::clone(&stop_flag),
+    );
+
+    let manager_result = run_manager(rx, start, &pattern_set, ntfy_topic);
+    stop_flag.store(true, Ordering::Relaxed);
+
+    for handle in handles {
+        if handle.join().is_err() {
+            return Err(ManagerError::Runtime("worker thread panicked".to_string()));
+        }
+    }
+
+    manager_result
 }
 
 fn find_matching_key_opencl(
@@ -160,10 +195,13 @@ fn find_matching_key_opencl(
                 secret_key,
                 public_key: CompressedEdwardsY(public_bytes),
             };
+            let matched_pattern = pattern_set
+                .first_match_pattern_for_public_key_bytes(&key_pair.public_key.to_bytes())
+                .unwrap_or_else(|| Pattern::Suffix("match".to_string()));
             println!();
 
             persist_and_report_match(
-                &pattern_set,
+                &matched_pattern,
                 &key_pair,
                 attempts,
                 start.elapsed(),
