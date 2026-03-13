@@ -4,7 +4,7 @@ pub mod app;
 pub mod cli;
 pub mod core;
 pub mod gpu;
-mod notify;
+pub mod manager;
 pub mod worker;
 
 pub use app::{AppError, run};
