@@ -67,7 +67,7 @@ vanity-ssh-rs nhir --backend cpu --threads 8
 
 ## 搜索过程中的表现形式
 
-搜索中会持续刷新进度行，和上游常见体验对齐，重点信息包括：
+搜索中会持续刷新进度行，重点信息包括：
 
 - 已运行时间（Elapsed）
 - 尝试次数（attempts）
