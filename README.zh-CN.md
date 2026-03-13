@@ -118,20 +118,3 @@ cargo fmt --all
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test --all-targets --all-features
 ```
-
-更多文档：
-
-- [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
-
-## 安全说明
-
-- 请保护好私钥，不要把 `out/` 提交到 git。
-- 建议在生产使用前校验生成结果（`ssh-keygen -y -f <private_key>`）。
-- 生成长期凭证时请使用可信环境。
-
-漏洞上报策略见 [SECURITY.md](SECURITY.md)。
-
-## 贡献
-
-欢迎贡献。贡献方式见 [CONTRIBUTING.md](CONTRIBUTING.md)。

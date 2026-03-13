@@ -99,17 +99,3 @@ cargo fmt --all
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test --all-targets --all-features
 ```
-
-See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
-
-## Security Notes
-
-- Protect generated private keys. Do not commit `out/` to git.
-- Validate generated keys before production use (`ssh-keygen -y -f <private_key>`).
-- Use a trusted environment when generating long-lived credentials.
-
-See [SECURITY.md](SECURITY.md) for reporting and policy.
-
-## Contributing
-
-Contributions are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md).

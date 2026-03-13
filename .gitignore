@@ -3,3 +3,4 @@ flamegraph.svg
 perf.data*
 out
 /vanity-ssh-rs
+.idea/
