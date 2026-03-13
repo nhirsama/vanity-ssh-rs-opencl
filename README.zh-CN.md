@@ -15,7 +15,7 @@ English README: [README.md](README.md)
 ## 与上游项目关系
 
 - 上游项目：`mogottsch/vanity-ssh-rs`
-- 本仓库定位：在上游思路上做 OpenCL 强化和工程化改造
+- 本仓库定位：在上游思路上做 OpenCL 强化
 - 当前默认后端：`opencl`（显卡优先，必要时自动回退 CPU）
 
 ## 安装与构建
